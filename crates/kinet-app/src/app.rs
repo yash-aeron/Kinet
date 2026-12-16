@@ -144,6 +144,7 @@ pub struct KinetApp {
     pub probing: Option<String>,
     /// Result of the last playlist probe, shown on the Playlist screen.
     pub playlist: Option<ProbeResult>,
+    pub playlist_sel: Vec<bool>,
     /// Link submitted while the engine was still installing.
     pub pending_url: Option<String>,
     pub(crate) manager: DownloadManager,
@@ -220,6 +221,7 @@ impl KinetApp {
             jobs: Vec::new(),
             probing: None,
             playlist: None,
+            playlist_sel: Vec::new(),
             pending_url: None,
             manager,
             history,
@@ -441,6 +443,7 @@ impl KinetApp {
             Ok(result) if result.is_playlist() => {
                 let count = result.entries.len();
                 let title = result.title.clone();
+                self.playlist_sel = vec![true; count];
                 self.playlist = Some(result);
                 self.screen = Screen::Playlist;
                 self.toast(

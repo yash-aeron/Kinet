@@ -2,7 +2,7 @@
 
 mod downloads;
 mod history;
-mod placeholders;
+mod playlist;
 mod settings;
 
 use eframe::egui::{
