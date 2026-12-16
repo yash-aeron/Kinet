@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = ["crates/kinet-core", "crates/kinet-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["Yash Aeron"]
+repository = "https://github.com/yash-aeron/Kinet"
+
+[workspace.dependencies]
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+directories = "6"
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "sync", "time", "fs", "io-util"] }
+reqwest = { version = "0.13", features = ["stream"] }
+sha2 = "0.10"
+futures-util = "0.3"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+eframe = "0.38"
+egui_extras = { version = "0.38", features = ["image", "http"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+arboard = "3"
+rfd = "0.18"
+
+[profile.dev]
+opt-level = 1
+
+# egui and friends are painfully slow unoptimized; optimize deps even in dev.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
