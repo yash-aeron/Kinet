@@ -239,6 +239,7 @@ impl KinetApp {
             dev_started: None,
         };
         app.last_concurrency = app.settings.concurrency;
+        app.refresh_history();
 
         // Engine runs entirely standalone: fetch yt-dlp (and FFmpeg if missing)
         // into %APPDATA%\Kinet\bin on launch.
