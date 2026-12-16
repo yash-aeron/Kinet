@@ -15,6 +15,7 @@ enum Action {
     Open(HistoryEntry),
     Copy(HistoryEntry),
     Remove(i64),
+    Redownload(HistoryEntry),
 }
 
 fn row(ui: &mut Ui, e: &HistoryEntry, action: &mut Option<Action>) {
@@ -69,6 +70,9 @@ fn row(ui: &mut Ui, e: &HistoryEntry, action: &mut Option<Action>) {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         if widgets::icon_button(ui, Icon::Trash, 30.0, true, true).clicked() {
                             *action = Some(Action::Remove(e.id));
+                        }
+                        if widgets::icon_button(ui, Icon::Refresh, 30.0, true, false).clicked() {
+                            *action = Some(Action::Redownload(e.clone()));
                         }
                         if e.path.is_some() {
                             if widgets::icon_button(ui, Icon::Copy, 30.0, true, false).clicked() {
@@ -161,6 +165,19 @@ impl KinetApp {
                         self.toast(ToastKind::Info, "Path copied");
                     }
                 }
+            }
+            Some(Action::Redownload(e)) => {
+                let item = kinet_core::probe::ProbeItem {
+                    id: None,
+                    url: e.url,
+                    title: e.title,
+                    channel: e.channel.clone(),
+                    duration: None,
+                    thumbnail: e.thumbnail,
+                };
+                let spec = self.build_job(&item, None, None, e.channel.as_deref());
+                self.manager.enqueue(vec![spec]);
+                self.toast(ToastKind::Success, "Queued again");
             }
             Some(Action::Remove(id)) => {
                 if let Some(h) = &self.history {

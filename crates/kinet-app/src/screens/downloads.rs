@@ -170,7 +170,7 @@ fn progress_row(ui: &mut Ui, width: f32, fraction: f32, color: Color32, pct: Opt
     paint_bar(ui.painter(), bar, fraction, color);
 }
 
-pub(super) fn thumbnail(ui: &mut Ui, url: Option<&str>, audio: bool, w: f32, h: f32) {
+pub(crate) fn thumbnail(ui: &mut Ui, url: Option<&str>, audio: bool, w: f32, h: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
     let p = ui.painter();
     p.rect_filled(rect, 8.0, Color32::from_rgb(0x1B, 0x1E, 0x24));

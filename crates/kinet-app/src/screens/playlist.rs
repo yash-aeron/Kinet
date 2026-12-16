@@ -5,6 +5,7 @@ use kinet_core::probe::format_duration;
 
 use crate::app::{KinetApp, Screen, ToastKind};
 use crate::screens::Column;
+use crate::screens::downloads::thumbnail;
 use crate::theme::{self, Weight, font};
 use crate::widgets::{self, Icon};
 
@@ -59,6 +60,7 @@ impl KinetApp {
                     for (i, item) in pl.entries.iter().enumerate() {
                         ui.horizontal(|ui| {
                             ui.checkbox(&mut self.playlist_sel[i], "");
+                            thumbnail(ui, item.thumbnail.as_deref(), false, 72.0, 40.0);
                             ui.label(
                                 RichText::new(format!("{:>3}", i + 1))
                                     .font(font(Weight::Mono, 11.0))
