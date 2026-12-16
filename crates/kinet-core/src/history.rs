@@ -127,6 +127,17 @@ mod tests {
     }
 
     #[test]
+    fn persists_across_reopen() {
+        let path = std::env::temp_dir().join(format!("kinet-hist-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        History::open_at(&path).unwrap().add(&entry("Kept", 5)).unwrap();
+        let again = History::open_at(&path).unwrap().list("").unwrap();
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].path, Some(PathBuf::from("C:/v.mp4")));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn add_list_filter_remove() {
         let h = History::in_memory().unwrap();
         h.add(&entry("Alpha", 1)).unwrap();
