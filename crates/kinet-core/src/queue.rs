@@ -17,6 +17,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::{select, spawn};
 
 use crate::paths;
+use crate::process::KillOnCloseJob;
 use crate::ytdlp::{self, FILE_PREFIX, JobSpec, PROGRESS_PREFIX};
 
 pub type JobId = u64;
@@ -644,6 +645,9 @@ async fn run_job(
         }
     };
     let pid = child.id();
+    // Keep yt-dlp (and any FFmpeg children) tied to Kinet's lifetime even if
+    // the app is force-closed or crashes.
+    let _job_guard = pid.and_then(KillOnCloseJob::attach);
     tracing::debug!(job = id, pid = ?pid, "spawned yt-dlp (resume={resume})");
     let started = std::time::Instant::now();
 

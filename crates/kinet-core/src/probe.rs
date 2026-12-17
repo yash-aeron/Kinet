@@ -14,6 +14,7 @@ use tokio::process::Command;
 use tokio::time::timeout;
 
 use crate::paths;
+use crate::process::KillOnCloseJob;
 use crate::urls::{is_safe_video_id, is_youtube_url};
 use crate::ytdlp::filter_extra_args;
 
@@ -123,6 +124,8 @@ pub async fn probe_with(
     let mut child = cmd
         .spawn()
         .with_context(|| format!("failed to start {}", ytdlp.display()))?;
+    // Tie yt-dlp to Kinet's lifetime so a probe cannot linger after exit.
+    let _job_guard = child.id().and_then(KillOnCloseJob::attach);
     let stdout_pipe = child
         .stdout
         .take()
@@ -307,7 +310,7 @@ fn raw_thumbnail_of(e: &Value, id: Option<&str>) -> Option<String> {
     if let Some(t) = e
         .get("thumbnail")
         .and_then(Value::as_str)
-        .filter(|s| s.starts_with("http"))
+        .filter(|s| s.starts_with("https://"))
     {
         return Some(t.to_owned());
     }

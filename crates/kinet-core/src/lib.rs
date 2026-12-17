@@ -6,6 +6,7 @@ pub mod history;
 pub mod paths;
 pub mod presets;
 pub mod probe;
+pub mod process;
 pub mod queue;
 pub mod settings;
 pub mod urls;
