@@ -19,9 +19,19 @@ Native Rust GUI powered by [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [FFmpe
 - **Playlist browser.** Thumbnails, durations and per-video selection before anything is queued.
 - **Parallel queue.** Configurable concurrency (1-8) with pause, resume, cancel and retry. Canceling cleans up partial files.
 - **Local history.** Searchable SQLite history with open-folder, copy-path, re-download and delete actions.
-- **Zero setup.** yt-dlp and FFmpeg are downloaded automatically on first launch into `%APPDATA%\Kinet\bin`.
+- **Zero setup.** yt-dlp and FFmpeg are downloaded automatically on first launch into `%APPDATA%\Kinet\bin`, and only installed after their SHA-256 digest is verified.
 - **Power options.** Embed subtitles, thumbnail and metadata; SponsorBlock; browser cookies for age-restricted content; custom filename templates and extra yt-dlp arguments.
 - **Clipboard watch.** Optionally detects copied YouTube links.
+
+## Security
+
+- **Verified engine binaries.** yt-dlp and FFmpeg are fetched over HTTPS from GitHub releases and are only installed when the download matches the published SHA-256 digest. Provisioning fails closed if no digest is available, and downloads are size-capped.
+- **Strict link validation.** Only `https://` links on YouTube-owned hosts are accepted, both in the UI and again inside the core right before yt-dlp is started. Playlist entries and re-downloads from history go through the same check.
+- **No shell launching.** Opening folders uses `ShellExecuteW` and revealing files passes a single quoted argument to Explorer, so download titles or folder names containing `&`, `|`, `%` or similar characters cannot inject commands.
+- **Constrained yt-dlp arguments.** URLs are passed after `--`, filename templates are kept relative to the download folder, and extra arguments that could execute programs or write outside the download root (`--exec`, `--downloader`, `--ffmpeg-location`, `--config-location`, `--plugin-dirs`, `-o/--output`, `-P/--paths`, and related flags) are ignored.
+- **Bounded probing.** Metadata probes time out and cap how much output they accept, and ignore relative `PATH` entries when locating tools.
+- **No orphaned downloads.** Child processes are placed in a Windows Job Object with kill-on-close, so closing or crashing Kinet stops every yt-dlp/FFmpeg process it started. Scratch files live under `%LOCALAPPDATA%\Kinet\tmp` and are cleared on the next launch.
+- **Hardened CI.** GitHub Actions are pinned to commit SHAs with read-only repository permissions.
 
 ## Getting started
 
