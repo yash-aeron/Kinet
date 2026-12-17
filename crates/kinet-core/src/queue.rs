@@ -611,6 +611,13 @@ async fn run_job(
         let _ = evt_tx.send(JobEvent::Exited(id, Some(1)));
     };
 
+    // Defence in depth: never hand anything but a validated YouTube link to
+    // yt-dlp, even if a job was queued from a stale history row.
+    if !crate::urls::is_youtube_url(&spec.url) {
+        fail("Only YouTube links can be downloaded".to_owned());
+        return;
+    }
+
     let Some(ytdlp) = paths::find_binary("yt-dlp") else {
         fail("yt-dlp is not installed. Open Settings to install the engine.".to_owned());
         return;

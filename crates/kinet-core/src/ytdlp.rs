@@ -108,6 +108,69 @@ pub fn split_args(input: &str) -> Vec<String> {
     args
 }
 
+/// Long yt-dlp options that must never be accepted from the user-supplied
+/// extra-arguments field. Each entry is `(name, takes_value)`. They can run
+/// arbitrary programs, load executable plugins/config, or redirect output
+/// outside Kinet's download root.
+const DENIED_LONG_OPTIONS: &[(&str, bool)] = &[
+    ("--exec", true),
+    ("--exec-before-download", true),
+    ("--netrc-cmd", true),
+    ("--downloader", true),
+    ("--external-downloader", true),
+    ("--ffmpeg-location", true),
+    ("--config-location", true),
+    ("--plugin-dirs", true),
+    ("--paths", true),
+    ("--output", true),
+];
+
+/// Short yt-dlp options in the same category: `-o/--output` and `-P/--paths`.
+const DENIED_SHORT_OPTIONS: &[char] = &['o', 'P'];
+
+/// Returns `Some(takes_value)` when `arg` is a denied option. Handles exact
+/// flags, `--flag=value` forms and glued short forms such as `-oC:\out`.
+fn denied_option(arg: &str) -> Option<bool> {
+    if let Some(rest) = arg.strip_prefix("--") {
+        let name = rest.split('=').next().unwrap_or(rest);
+        return DENIED_LONG_OPTIONS
+            .iter()
+            .find(|(flag, _)| flag.trim_start_matches("--") == name)
+            .map(|(_, takes)| *takes);
+    }
+    if let Some(rest) = arg.strip_prefix('-') {
+        let mut chars = rest.chars();
+        let first = chars.next()?;
+        if DENIED_SHORT_OPTIONS.contains(&first) {
+            // `-o PATH` consumes the next argument; `-oPATH` is self-contained.
+            return Some(rest.chars().count() == 1);
+        }
+    }
+    None
+}
+
+/// Split user extra arguments and drop options that could execute code or
+/// write outside the download folder. Values belonging to a dropped option
+/// are removed with it so they cannot be reinterpreted as positional URLs.
+pub fn filter_extra_args(input: &str) -> Vec<String> {
+    let args = split_args(input);
+    let mut out: Vec<String> = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        i += 1;
+        if let Some(takes_value) = denied_option(arg) {
+            tracing::warn!(argument = %arg, "ignoring unsafe yt-dlp extra argument");
+            if takes_value && !arg.contains('=') {
+                i += 1;
+            }
+            continue;
+        }
+        out.push(arg.clone());
+    }
+    out
+}
+
 /// Make a string safe to use as a single Windows folder / file name.
 pub fn sanitize_filename(name: &str) -> String {
     const BAD: &[char] = &['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
@@ -155,7 +218,8 @@ pub fn build_output_template(template: &str, playlist: Option<&str>, index: Opti
     let mut segments: Vec<String> = Vec::new();
     for seg in norm.split('/') {
         let seg = seg.trim();
-        if seg.is_empty() {
+        // Relative-only template: no `.` / `..` traversal and no drive prefixes.
+        if seg.is_empty() || seg == "." || seg == ".." {
             continue;
         }
         if seg == "{playlist}" {
@@ -165,10 +229,19 @@ pub fn build_output_template(template: &str, playlist: Option<&str>, index: Opti
             }
             continue;
         }
+        let seg = seg.replace(':', "");
+        let seg = seg.trim();
+        if seg.is_empty() {
+            continue;
+        }
         segments.push(seg.to_owned());
+    }
+    if segments.is_empty() {
+        segments.push("%(title)s [%(id)s].%(ext)s".to_owned());
     }
     let mut out = segments.join("/");
     out = out.replace("{title}", "%(title)s");
+
     out = out.replace("{id}", "%(id)s");
     out = out.replace("{channel}", "%(channel,uploader|Unknown)s");
     out = out.replace("{ext}", "%(ext)s");
@@ -275,10 +348,13 @@ pub fn build_args(
         spec.index,
     ));
 
-    // User extras come last so they can override preset behaviour.
-    args.extend(split_args(&spec.extra_args));
+    // User extras come last so they can override preset behaviour. Options
+    // that can execute programs or escape the download root are filtered out.
+    args.extend(filter_extra_args(&spec.extra_args));
 
-    // The URL is always the final positional argument.
+    // The URL is always the final positional argument, after `--`, so even a
+    // malformed value can never be interpreted as a yt-dlp option.
+    args.push("--".to_owned());
     args.push(spec.url.clone());
     args
 }
@@ -487,7 +563,7 @@ mod tests {
         assert!(joined.contains("--cookies-from-browser firefox"));
         assert!(joined.contains(r#"--ffmpeg-location C:\bin"#));
         assert!(joined.contains(r#"-P home:C:\Downloads -P temp:C:\Scratch\job-1 -o My List/%(title)s [%(id)s].%(ext)s"#));
-        assert!(joined.ends_with("--limit-rate 2M https://www.youtube.com/watch?v=abc"));
+        assert!(joined.ends_with("--limit-rate 2M -- https://www.youtube.com/watch?v=abc"));
         assert!(!joined.contains("--continue"));
         assert!(
             build_args(&spec(Preset::P1080), None, true, None)
@@ -510,6 +586,58 @@ mod tests {
         };
         assert!(empty_custom.contains("--format-sort res,ext:mp4:m4a"));
         assert!(!empty_custom.contains(" -f "));
+    }
+
+    #[test]
+    fn output_template_cannot_escape_download_root() {
+        assert_eq!(
+            build_output_template("../../outside/{title}.{ext}", None, None),
+            "outside/%(title)s.%(ext)s"
+        );
+        assert_eq!(
+            build_output_template("C:/Windows/System32/{title}.{ext}", None, None),
+            "C/Windows/System32/%(title)s.%(ext)s"
+        );
+        assert_eq!(
+            build_output_template("./{title}.{ext}", None, None),
+            "%(title)s.%(ext)s"
+        );
+        // A template made only of traversal segments falls back to the default.
+        assert_eq!(
+            build_output_template("../..", None, None),
+            "%(title)s [%(id)s].%(ext)s"
+        );
+    }
+
+    #[test]
+    fn extra_args_drop_code_execution_and_output_overrides() {
+        let kept = filter_extra_args(
+            "--proxy socks5://127.0.0.1:1080 --limit-rate 2M --downloader curl --exec calc --output=x.mp4 -o y.mp4 -P C:\\tmp --paths C:\\p --ffmpeg-location C:\\evil\\ffmpeg.exe --config-location C:\\evil.conf --plugin-dirs C:\\plugins --netrc-cmd calc --exec=whoami -oC:\\glued.mp4 -PC:\\glued",
+        );
+        assert_eq!(
+            kept,
+            vec![
+                "--proxy",
+                "socks5://127.0.0.1:1080",
+                "--limit-rate",
+                "2M",
+            ]
+        );
+        // The dropped options' values must not leak into the final arguments.
+        let spec_args = {
+            let mut s = spec(Preset::Best);
+            s.extra_args = "--exec \"calc.exe\" --limit-rate 1M".into();
+            build_args(&s, None, false, None)
+        };
+        assert!(!spec_args.iter().any(|a| a == "calc.exe"));
+        assert!(spec_args.iter().any(|a| a == "--limit-rate"));
+        assert_eq!(
+            &spec_args[spec_args.len() - 2..],
+            &[
+                "--".to_owned(),
+                "https://www.youtube.com/watch?v=abc".to_owned()
+            ]
+        );
     }
 
     #[test]

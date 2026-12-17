@@ -8,4 +8,5 @@ pub mod presets;
 pub mod probe;
 pub mod queue;
 pub mod settings;
+pub mod urls;
 pub mod ytdlp;

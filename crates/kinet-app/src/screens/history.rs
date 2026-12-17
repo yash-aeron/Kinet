@@ -167,17 +167,21 @@ impl KinetApp {
                 }
             }
             Some(Action::Redownload(e)) => {
-                let item = kinet_core::probe::ProbeItem {
-                    id: None,
-                    url: e.url,
-                    title: e.title,
-                    channel: e.channel.clone(),
-                    duration: None,
-                    thumbnail: e.thumbnail,
-                };
-                let spec = self.build_job(&item, None, None, e.channel.as_deref());
-                self.manager.enqueue(vec![spec]);
-                self.toast(ToastKind::Success, "Queued again");
+                if !kinet_core::urls::is_youtube_url(&e.url) {
+                    self.toast(ToastKind::Error, "That saved link is not a YouTube URL");
+                } else {
+                    let item = kinet_core::probe::ProbeItem {
+                        id: None,
+                        url: e.url,
+                        title: e.title,
+                        channel: e.channel.clone(),
+                        duration: None,
+                        thumbnail: e.thumbnail,
+                    };
+                    let spec = self.build_job(&item, None, None, e.channel.as_deref());
+                    self.manager.enqueue(vec![spec]);
+                    self.toast(ToastKind::Success, "Queued again");
+                }
             }
             Some(Action::Remove(id)) => {
                 if let Some(h) = &self.history {

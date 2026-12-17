@@ -5,15 +5,24 @@
 
 use std::path::Path;
 use std::process::Stdio;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use serde_json::Value;
+use tokio::io::AsyncReadExt as _;
 use tokio::process::Command;
+use tokio::time::timeout;
 
 use crate::paths;
-use crate::ytdlp::split_args;
+use crate::urls::{is_safe_video_id, is_youtube_url};
+use crate::ytdlp::filter_extra_args;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// Upper bounds so a misbehaving link or extra arguments cannot hang a probe
+/// forever or make Kinet buffer unbounded metadata.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_STDOUT_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_STDERR_BYTES: u64 = 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProbeItem {
@@ -62,7 +71,8 @@ pub fn probe_args(url: &str, cookies: Option<&str>, extra_args: &str) -> Vec<Str
         args.push("--cookies-from-browser".into());
         args.push(browser.to_owned());
     }
-    args.extend(split_args(extra_args));
+    args.extend(filter_extra_args(extra_args));
+    args.push("--".into());
     args.push(url.to_owned());
     args
 }
@@ -95,6 +105,9 @@ pub async fn probe_with(
     cookies: Option<&str>,
     extra_args: &str,
 ) -> Result<ProbeResult> {
+    if !is_youtube_url(url) {
+        bail!("only YouTube links can be downloaded");
+    }
     let args = probe_args(url, cookies, extra_args);
     let mut cmd = Command::new(ytdlp);
     cmd.args(&args)
@@ -107,15 +120,47 @@ pub async fn probe_with(
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
-    let output = cmd
-        .output()
-        .await
+    let mut child = cmd
+        .spawn()
         .with_context(|| format!("failed to start {}", ytdlp.display()))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow!("could not capture yt-dlp output"))?;
+    let stderr_pipe = child
+        .stderr
+        .take()
+        .ok_or_else(|| anyhow!("could not capture yt-dlp errors"))?;
+
+    // Reading both pipes concurrently avoids deadlocking when stderr fills up.
+    // The future is `move` so a timeout drops (and kills) the child process.
+    let collect = async move {
+        let mut out_reader = stdout_pipe.take(MAX_STDOUT_BYTES + 1);
+        let mut err_reader = stderr_pipe.take(MAX_STDERR_BYTES + 1);
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let (out_res, err_res, status) = tokio::join!(
+            out_reader.read_to_end(&mut stdout),
+            err_reader.read_to_end(&mut stderr),
+            child.wait(),
+        );
+        (out_res, err_res, status, stdout, stderr)
+    };
+    let (out_res, err_res, status, stdout, stderr) = match timeout(PROBE_TIMEOUT, collect).await {
+        Ok(result) => result,
+        Err(_) => bail!("yt-dlp took too long to read that link"),
+    };
+    out_res.context("read yt-dlp output")?;
+    err_res.context("read yt-dlp errors")?;
+    let status = status.context("wait for yt-dlp")?;
+    if stdout.len() as u64 > MAX_STDOUT_BYTES {
+        bail!("yt-dlp returned more metadata than Kinet accepts");
+    }
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr);
         bail!("{}", extract_error(&stderr));
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = String::from_utf8_lossy(&stdout);
     parse_metadata(&stdout, url)
 }
 
@@ -183,15 +228,22 @@ fn item_from_entry(e: &Value, parent_channel: Option<&str>) -> Option<ProbeItem>
     if ty == "playlist" {
         return None;
     }
+    // Only interpolate an id that is URL-safe; malformed ids fall back to a
+    // validated watch URL from yt-dlp instead of building an arbitrary link.
     let id = e
         .get("id")
         .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
+        .filter(|s| is_safe_video_id(s))
         .map(str::to_owned);
-    let raw_url = e.get("url").or_else(|| e.get("webpage_url")).and_then(Value::as_str);
+    let raw_url = e
+        .get("url")
+        .or_else(|| e.get("webpage_url"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|u| is_youtube_url(u));
     let url = match (&id, raw_url) {
         (Some(id), _) => format!("https://www.youtube.com/watch?v={id}"),
-        (None, Some(u)) if u.starts_with("http") => u.to_owned(),
+        (None, Some(u)) => u.to_owned(),
         _ => return None,
     };
     let title = e
@@ -446,9 +498,49 @@ mod tests {
                 "firefox",
                 "--proxy",
                 "socks5://127.0.0.1:1080",
+                "--",
                 "https://youtu.be/x"
             ]
         );
+    }
+
+    #[test]
+    fn rejects_non_youtube_urls_before_spawning() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let err = rt
+            .block_on(probe_with(
+                Path::new(r"C:\does-not-exist\yt-dlp.exe"),
+                "https://evil.example/youtube.com/watch?v=x",
+                None,
+                "",
+            ))
+            .unwrap_err();
+        assert!(err.to_string().contains("YouTube"));
+    }
+
+    #[test]
+    fn drops_entries_with_untrusted_urls_and_ids() {
+        let json = r#"{
+            "_type": "playlist",
+            "title": "Mixed",
+            "entries": [
+                {"_type": "url", "id": "abc\"&list=evil", "url": "https://www.youtube.com/watch?v=abc&list=evil", "title": "Odd id"},
+                {"_type": "url", "id": "okid1234567", "url": "https://evil.example/x", "title": "Good id"},
+                {"_type": "url", "url": "https://evil.example/x", "title": "Bad url"},
+                {"_type": "url", "url": "https://youtu.be/zzzzzzzzzzz", "title": "Short link"}
+            ]
+        }"#;
+        let r = parse_metadata(json, "https://www.youtube.com/playlist?list=PL1").unwrap();
+        let urls: Vec<&str> = r.entries.iter().map(|e| e.url.as_str()).collect();
+        // Unsafe id falls back to the validated watch link; foreign URLs are dropped.
+        assert_eq!(r.entries.len(), 3);
+        assert_eq!(urls[0], "https://www.youtube.com/watch?v=abc&list=evil");
+        assert_eq!(r.entries[0].id, None);
+        assert_eq!(urls[1], "https://www.youtube.com/watch?v=okid1234567");
+        assert_eq!(urls[2], "https://youtu.be/zzzzzzzzzzz");
     }
 
     #[test]

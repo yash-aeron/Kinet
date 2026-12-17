@@ -185,6 +185,7 @@ impl KinetApp {
         let settings = Settings::load();
         let preset = settings.default_preset;
         // Dev convenience: KINET_SCREEN=settings|downloads|playlist|history|home
+        #[cfg(debug_assertions)]
         let screen = match std::env::var("KINET_SCREEN").unwrap_or_default().as_str() {
             "settings" => Screen::Settings,
             "downloads" => Screen::Downloads,
@@ -192,6 +193,8 @@ impl KinetApp {
             "history" => Screen::History,
             _ => Screen::Home,
         };
+        #[cfg(not(debug_assertions))]
+        let screen = Screen::Home;
 
         let history = History::open().map_err(|e| tracing::warn!("history db: {e}")).ok();
         let wake_ctx = cc.egui_ctx.clone();
@@ -200,10 +203,13 @@ impl KinetApp {
 
         let mut engine = EngineState::default();
         engine.refresh();
+        #[cfg(debug_assertions)]
         let dev_url = std::env::var("KINET_URL")
             .ok()
             .filter(|u| !u.trim().is_empty())
             .unwrap_or_default();
+        #[cfg(not(debug_assertions))]
+        let dev_url = String::new();
 
         let mut app = Self {
             settings,
@@ -995,18 +1001,7 @@ fn win_button(ui: &mut egui::Ui, icon: Icon, close: bool) -> egui::Response {
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-pub fn is_youtube_url(text: &str) -> bool {
-    let t = text.trim();
-    if t.contains('\n') || t.len() > 2048 || t.contains(' ') {
-        return false;
-    }
-    let lower = t.to_ascii_lowercase();
-    lower.starts_with("https://")
-        && (lower.contains("youtube.com/")
-            || lower.contains("youtu.be/")
-            || lower.contains("youtube.com/watch")
-            || lower.contains("music.youtube.com/"))
-}
+pub use kinet_core::urls::is_youtube_url;
 
 impl eframe::App for KinetApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
