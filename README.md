@@ -12,6 +12,8 @@ Native Rust GUI powered by [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [FFmpe
 
 </div>
 
+![Kinet home screen](assets/screenshot-home.png)
+
 ## Features
 
 - **Paste and go.** Drop in a video, playlist or channel link; Kinet reads it and queues the download.
@@ -67,6 +69,7 @@ Settings (download folder, filename template, concurrency, cookies, post-process
 | `crates/kinet-core` | Headless engine: settings, binary provisioning, yt-dlp orchestration, queue, history |
 | `crates/kinet-app` | egui/eframe GUI: screens, theme, widgets |
 | `assets/fonts` | Bundled Inter and JetBrains Mono fonts (see their license files) |
+| `assets/screenshot-home.png` | Screenshot used in this README |
 
 ## Disclaimer
 

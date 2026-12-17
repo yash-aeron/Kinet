@@ -10,45 +10,34 @@ use std::sync::Arc;
 use eframe::egui;
 
 fn app_icon() -> Arc<egui::IconData> {
-    // 64×64 rounded square with the violet→cyan gradient and a white chevron.
+    // 64×64 Studio mark: rounded signal-lime tile with the dark download
+    // glyph knocked out of it.
     let n = 64usize;
     let mut rgba = vec![0u8; n * n * 4];
+    let accent = [0xE4u8, 0xFB, 0x53];
+    let ink = [0x0Bu8, 0x0C, 0x0D];
     for y in 0..n {
         for x in 0..n {
-            let fx = x as f32 / (n - 1) as f32;
-            let fy = y as f32 / (n - 1) as f32;
             // Signed distance to a rounded square (radius 16).
             let r = 16.0_f32;
             let px = (x as f32 - 31.5).abs() - (32.0 - r);
             let py = (y as f32 - 31.5).abs() - (32.0 - r);
             let dist = (px.max(0.0).powi(2) + py.max(0.0).powi(2)).sqrt() + px.max(py).min(0.0) - r;
-            let alpha = (0.5 - dist / 2.0).clamp(0.0, 1.0);
-            let t = (fx * 0.55 + fy * 0.45).clamp(0.0, 1.0);
-            let lerp = |a: f32, b: f32| a + (b - a) * t;
-            let mut cr = lerp(0x8B as f32, 0x22 as f32);
-            let mut cg = lerp(0x5C as f32, 0xD3 as f32);
-            let mut cb = lerp(0xF6 as f32, 0xEE as f32);
+            let alpha = (0.5 - dist).clamp(0.0, 1.0);
 
-            // White download glyph: shaft + chevron + baseline in normalized space.
+            // Download glyph: shaft + chevron + baseline in normalized space.
             let gx = (x as f32 - 31.5) / 32.0;
             let gy = (y as f32 - 31.5) / 32.0;
-            let mut glyph = 0.0_f32;
             let shaft = gx.abs() < 0.07 && (-0.42..0.1).contains(&gy);
             let head = gy >= 0.02 && gy <= 0.36 && gx.abs() <= (0.36 - gy) * 0.95;
             let base = gx.abs() < 0.34 && (gy - 0.5).abs() < 0.055;
-            if shaft || head || base {
-                glyph = 1.0;
-            }
-            cr = cr + (255.0 - cr) * glyph;
-            cg = cg + (255.0 - cg) * glyph;
-            cb = cb + (255.0 - cb) * glyph;
+            let color = if shaft || head || base { ink } else { accent };
 
-            let a = (alpha * 255.0) as u8;
             let idx = (y * n + x) * 4;
-            rgba[idx] = (cr * alpha) as u8;
-            rgba[idx + 1] = (cg * alpha) as u8;
-            rgba[idx + 2] = (cb * alpha) as u8;
-            rgba[idx + 3] = a;
+            rgba[idx] = color[0];
+            rgba[idx + 1] = color[1];
+            rgba[idx + 2] = color[2];
+            rgba[idx + 3] = (alpha * 255.0) as u8;
         }
     }
     Arc::new(egui::IconData {
