@@ -63,9 +63,14 @@ pub fn find_binary(name: &str) -> Option<PathBuf> {
     if managed.is_file() {
         return Some(managed);
     }
-    // PATH lookup without spawning a process.
+    // PATH lookup without spawning a process. Relative or empty PATH entries
+    // are ignored so a binary dropped in the working directory can never be
+    // picked up by accident.
     let path = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path) {
+        if dir.as_os_str().is_empty() || !dir.is_absolute() {
+            continue;
+        }
         let candidate = dir.join(&exe);
         if candidate.is_file() {
             return Some(candidate);
