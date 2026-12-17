@@ -23,6 +23,9 @@ const USER_AGENT: &str = concat!("Kinet/", env!("CARGO_PKG_VERSION"));
 const YTDLP_RELEASE_API: &str = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest";
 const FFMPEG_RELEASE_API: &str = "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/latest";
 const FFMPEG_ASSET: &str = "ffmpeg-master-latest-win64-gpl.zip";
+/// Sanity cap for engine downloads; prevents a bad response from filling the
+/// disk. FFmpeg archives are well under this and yt-dlp is a few dozen MB.
+const MAX_ASSET_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Progress events emitted while provisioning runs.
 #[derive(Clone, Debug)]
@@ -107,9 +110,32 @@ fn parse_digest(digest: &str) -> Option<String> {
     (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hex)
 }
 
+/// Only GitHub-hosted release assets over HTTPS are accepted as download
+/// sources. The URLs come from a TLS-verified GitHub API response, so this is
+/// defence in depth against a compromised or spoofed API body.
+fn is_trusted_download_url(raw: &str) -> bool {
+    let Ok(url) = url::Url::parse(raw) else {
+        return false;
+    };
+    if url.scheme() != "https" || url.port().is_some_and(|p| p != 443) {
+        return false;
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host == "github.com" || host == "objects.githubusercontent.com"
+}
+
 fn http_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .user_agent(USER_AGENT)
+        // Never follow a redirect down to plain HTTP.
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::limited(5))
         .connect_timeout(Duration::from_secs(30))
         .read_timeout(Duration::from_secs(120))
         .build()
@@ -138,10 +164,16 @@ async fn ytdlp_checksum(client: &reqwest::Client, release: &Release) -> Option<S
         }
     }
     let sums = release.assets.iter().find(|a| a.name == "SHA2-256SUMS")?;
+    if !is_trusted_download_url(&sums.browser_download_url) {
+        tracing::warn!("ignoring SHA2-256SUMS asset hosted outside GitHub");
+        return None;
+    }
     let text = client
         .get(&sums.browser_download_url)
         .send()
         .await
+        .ok()?
+        .error_for_status()
         .ok()?
         .text()
         .await
@@ -167,6 +199,9 @@ async fn download_to_file(
     total_hint: Option<u64>,
     tx: &UnboundedSender<ProvisionEvent>,
 ) -> Result<String> {
+    if !is_trusted_download_url(url) {
+        bail!("refusing to download {tool} from an untrusted URL");
+    }
     let resp = client
         .get(url)
         .send()
@@ -176,6 +211,9 @@ async fn download_to_file(
         bail!("download failed with HTTP {}", resp.status());
     }
     let total = resp.content_length().or(total_hint);
+    if total.is_some_and(|t| t > MAX_ASSET_BYTES) {
+        bail!("{tool} download is larger than Kinet allows");
+    }
     let mut file = File::create(dest).with_context(|| format!("create {}", dest.display()))?;
     let _ = tx.send(ProvisionEvent::Started { tool, total });
 
@@ -185,9 +223,12 @@ async fn download_to_file(
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.context("read download stream")?;
+        downloaded += chunk.len() as u64;
+        if downloaded > MAX_ASSET_BYTES {
+            bail!("{tool} download exceeded the size limit");
+        }
         file.write_all(&chunk).context("write download")?;
         hasher.update(&chunk);
-        downloaded += chunk.len() as u64;
         if last_emit.elapsed() >= Duration::from_millis(120) {
             last_emit = Instant::now();
             let _ = tx.send(ProvisionEvent::Progress {
@@ -221,6 +262,33 @@ fn replace_file(src: &Path, dest: &Path) -> Result<()> {
     }
 }
 
+/// Download an asset, verify it against a required SHA-256 digest, and remove
+/// the temporary file on any failure. Verification is fail-closed: a missing
+/// or mismatched digest never results in an installed binary.
+async fn fetch_verified(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    tool: &'static str,
+    size: Option<u64>,
+    expected: &str,
+    tx: &UnboundedSender<ProvisionEvent>,
+) -> Result<()> {
+    let hash = match download_to_file(client, url, dest, tool, size, tx).await {
+        Ok(hash) => hash,
+        Err(err) => {
+            let _ = fs::remove_file(dest);
+            return Err(err);
+        }
+    };
+    let _ = tx.send(ProvisionEvent::Verifying { tool });
+    if !hash.eq_ignore_ascii_case(expected) {
+        let _ = fs::remove_file(dest);
+        bail!("checksum mismatch for {tool} (expected {expected}, got {hash})");
+    }
+    Ok(())
+}
+
 async fn provision_ytdlp(
     client: &reqwest::Client,
     tx: &UnboundedSender<ProvisionEvent>,
@@ -232,21 +300,14 @@ async fn provision_ytdlp(
         .iter()
         .find(|a| a.name == "yt-dlp.exe")
         .ok_or_else(|| anyhow!("yt-dlp release has no yt-dlp.exe asset"))?;
-    let expected = ytdlp_checksum(client, &release).await;
+    let expected = ytdlp_checksum(client, &release).await.ok_or_else(|| {
+        anyhow!("the yt-dlp release publishes no SHA-256 checksum; refusing to install an unverified binary")
+    })?;
 
     let bin = paths::bin_dir();
     let tmp = bin.join("yt-dlp.exe.download");
     let final_path = bin.join("yt-dlp.exe");
-    let hash = download_to_file(client, &asset.browser_download_url, &tmp, tool, asset.size, tx).await?;
-    let _ = tx.send(ProvisionEvent::Verifying { tool });
-    match expected {
-        Some(expected) if !hash.eq_ignore_ascii_case(&expected) => {
-            let _ = fs::remove_file(&tmp);
-            bail!("checksum mismatch for yt-dlp.exe (expected {expected}, got {hash})");
-        }
-        None => tracing::warn!("no published checksum for yt-dlp.exe; installing without verification"),
-        _ => {}
-    }
+    fetch_verified(client, &asset.browser_download_url, &tmp, tool, asset.size, &expected, tx).await?;
     replace_file(&tmp, &final_path)?;
     let _ = tx.send(ProvisionEvent::Installed {
         tool,
@@ -301,20 +362,13 @@ async fn provision_ffmpeg(
         .iter()
         .find(|a| a.name == FFMPEG_ASSET)
         .ok_or_else(|| anyhow!("FFmpeg release has no {FFMPEG_ASSET} asset"))?;
-    let expected = asset.digest.as_deref().and_then(parse_digest);
+    let expected = asset.digest.as_deref().and_then(parse_digest).ok_or_else(|| {
+        anyhow!("the FFmpeg release publishes no SHA-256 digest; refusing to install an unverified binary")
+    })?;
 
     let bin = paths::bin_dir();
     let tmp = bin.join("ffmpeg.download.zip");
-    let hash = download_to_file(client, &asset.browser_download_url, &tmp, tool, asset.size, tx).await?;
-    let _ = tx.send(ProvisionEvent::Verifying { tool });
-    match expected {
-        Some(expected) if !hash.eq_ignore_ascii_case(&expected) => {
-            let _ = fs::remove_file(&tmp);
-            bail!("checksum mismatch for {FFMPEG_ASSET} (expected {expected}, got {hash})");
-        }
-        None => tracing::warn!("no digest published for {FFMPEG_ASSET}; installing without verification"),
-        _ => {}
-    }
+    fetch_verified(client, &asset.browser_download_url, &tmp, tool, asset.size, &expected, tx).await?;
 
     let tmp2 = tmp.clone();
     let bin2 = bin.clone();
@@ -453,5 +507,23 @@ mod tests {
         assert_eq!(parse_digest(&good), Some("ab".repeat(32)));
         assert_eq!(parse_digest("sha512:abcd"), None);
         assert_eq!(parse_digest(&format!("sha256:{}", "zz".repeat(32))), None);
+        assert_eq!(parse_digest("sha256:abcd"), None);
+    }
+
+    #[test]
+    fn only_https_github_asset_urls_are_trusted() {
+        assert!(is_trusted_download_url(
+            "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp.exe"
+        ));
+        assert!(is_trusted_download_url(
+            "https://objects.githubusercontent.com/github-production-release-asset-2e65be/abc"
+        ));
+        assert!(!is_trusted_download_url("http://github.com/yt-dlp/yt-dlp/releases/download/x/y"));
+        assert!(!is_trusted_download_url("https://github.com.evil.example/asset.exe"));
+        assert!(!is_trusted_download_url("https://evil.example/github.com/asset.exe"));
+        assert!(!is_trusted_download_url("https://github.com:8443/asset.exe"));
+        assert!(!is_trusted_download_url("https://user@github.com/asset.exe"));
+        assert!(!is_trusted_download_url("file:///C:/Windows/System32/calc.exe"));
+        assert!(!is_trusted_download_url(""));
     }
 }
