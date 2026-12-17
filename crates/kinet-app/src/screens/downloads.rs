@@ -59,7 +59,10 @@ fn percent_text(job: &JobView) -> Option<String> {
     match job.status {
         JobStatus::Done => Some("100%".to_owned()),
         JobStatus::Queued | JobStatus::Canceled => None,
-        JobStatus::Running if job.stage == JobStage::Preparing => None,
+        JobStatus::Running if job.stage == JobStage::Preparing => job
+            .total
+            .filter(|t| *t > 0 && job.downloaded > 0)
+            .map(|_| format!("{}%", (job.fraction() * 100.0).round() as u32)),
         JobStatus::Running if job.stage == JobStage::Processing => Some("100%".to_owned()),
         _ => job
             .total
@@ -92,6 +95,10 @@ fn detail_text(job: &JobView) -> (String, Color32) {
             theme::DANGER,
         ),
         JobStatus::Running => match job.stage {
+            JobStage::Preparing if job.downloaded > 0 => (
+                format!("Resuming from {}…", format_bytes(job.downloaded)),
+                theme::TEXT_2,
+            ),
             JobStage::Preparing => ("Preparing formats…".to_owned(), theme::TEXT_2),
             JobStage::Processing => ("Muxing and embedding with FFmpeg…".to_owned(), theme::TEXT_2),
             JobStage::Downloading => {
@@ -368,7 +375,14 @@ impl KinetApp {
 
         let running = jobs
             .iter()
-            .filter(|j| matches!(j.status, JobStatus::Running | JobStatus::Pausing))
+            .filter(|j| {
+                matches!(
+                    j.status,
+                    JobStatus::Running
+                        | JobStatus::Pausing
+                        | JobStatus::Canceling
+                )
+            })
             .count();
         let waiting = jobs
             .iter()
